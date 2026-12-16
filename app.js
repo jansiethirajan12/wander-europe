@@ -697,27 +697,68 @@ function compareTrips(){
   const rows = [["Country",t=>esc(C[t.k]?.n||"")],["Month",t=>esc(MONTHS[+t.st.m].name)],["Days",t=>esc(t.st.days)],["Budget style",t=>esc(STYLE[t.st.style]?.[1]||"")],["Estimated cost",t=>`€${esc(t.cost)} (${conv(+t.cost||0)}) ${tag()}`],["Per day",t=>`€${Math.round((+t.cost||0)/(+t.st.days||1))}`],["Daylight",t=>C[t.k]?hrs(sun(C[t.k],+t.st.m).H):""],["Value for money that month",t=>esc(MONTHS[+t.st.m].vm)],["Families / solo / step-free",t=>(FIT[t.k]||[2,2,2]).map(x=>w[x]).join(" / ")],["Start date",t=>esc(t.start||"–")]];
   o.innerHTML = `<table><thead><tr><th></th>${sel.map(t=>`<th>${esc(t.name)}</th>`).join("")}</tr></thead><tbody>${rows.map(([l,f])=>`<tr><th>${l}</th>${sel.map(t=>`<td>${f(t)}</td>`).join("")}</tr>`).join("")}</tbody></table>`;
 }
-
 /* ---------- AI assistant ---------- */
+const EUROMATE_URL = "https://euromate.jansi-ethiraj12.workers.dev";
 let chat = ls.get("eu-chat",[]), askCtl = null;
 const LANGN = {en:"English",de:"German",fr:"French",es:"Spanish",it:"Italian"};
 function plannerFacts(){
-  return MONTHS.map(m=>`${m.name} (${m.label}): ${m.theme} Picks: ${m.picks.map(p=>C[p[0]].n+" - "+p[1]).join("; ")}. Experiences: ${m.exp} Value for money: ${m.vm}. ${m.value}`).join("\n");
+  return MONTHS.map(m=>`${m.name} (${m.label}): ${m.theme} Picks: ${m.picks.map(p=>C[p[0]].n+" - "+p[1]).join("; ")}. Experiences: ${m.exp}${m.mustSee?" Must-see: "+m.mustSee.join(", ")+".":""}${m.weather?" Weather: "+m.weather:""} Value for money: ${m.vm}. Budget: ${m.value}${m.tip?" Tip: "+m.tip:""}`).join("\n");
+}
+function countryFacts(){
+  return Object.keys(C).filter(k=>C[k].cities).map(k=>`${C[k].n}: ${C[k].cities.join(", ")}; currency ${C[k].cur}; mid-range about €${C[k].day} per person per day; plugs ${C[k].plug}.`).join("\n");
 }
 function rules(){
-  return `You are the travel assistant inside "Europe month by month", a planner for travelling in Europe by month. The person is ${who==="visitor"?"visiting Europe from abroad":"living in Europe"}. Reply in ${LANGN[lang]||"English"}, in plain text (no Markdown headings or tables), in under 200 words unless they ask for detail.
-Use the planner's own calendar below first. Prices, visa rules, opening dates and event dates change: give rough figures only, say so, and point to official sources. Never invent bookings, phone numbers or links. In an emergency, tell them to call 112.
+  return `You are EuroMate, the friendly travel assistant of Wander Europe, a planner for travelling in Europe month by month. The person is ${who==="visitor"?"visiting Europe from abroad":"living in Europe"}. Reply in ${LANGN[lang]||"English"}, in plain text (no Markdown headings or tables), in under 200 words unless they ask for detail.
+Use the planner's own calendar and country facts below first. Prices, visa rules, opening dates and event dates change: give rough figures only, say so, and point to official sources. Never invent bookings, phone numbers or links. In an emergency, tell them to call 112. Only help with travel questions.
 
 Planner calendar:
 ${plannerFacts()}
+
+Country facts:
+${countryFacts()}
 ${planText?`\nTheir current plan:\n${planText.slice(0,3000)}`:""}
 ${trips.length?`\nTheir saved trips: ${trips.map(t=>t.name).join("; ")}`:""}`;
 }
+/* Backup answers from the planner's own data, used when the AI is off or busy. */
+function localAnswer(q){
+  const t = " "+q.toLowerCase().replace(/[^a-z0-9à-ÿ]+/g," ")+" ";
+  const has = w => t.includes(" "+w);
+  const m = MONTHS.find(x=>{ const n=x.name.toLowerCase(); return has(n) || t.includes(" "+n.slice(0,3)+" "); });
+  const alias = {uk:"uk",scotland:"uk",britain:"uk",england:"uk",turkey:"tr",istanbul:"tr",czech:"cz",holland:"nl"};
+  let k = Object.keys(alias).find(a=>has(a)); k = k ? alias[k] : null;
+  if(!k) k = Object.keys(C).find(c=>C[c].cities && (has(C[c].n.split(" (")[0].toLowerCase()) || C[c].cities.some(ci=>has(ci.toLowerCase()))));
+  const c = k ? C[k] : null;
+  const inM = (mm,kk) => mm.picks.filter(p=>p[0]===kk);
+  const months = kk => MONTHS.filter(mm=>inM(mm,kk).length).map(mm=>mm.name);
+  const want = has("warm")||has("sun")||has("beach") ? ["sun","beach"] : has("snow")||has("ski") ? ["snow"] : has("cheap")||has("budget")||has("afford") ? "cheap" : null;
+  let a;
+  if(m && c){
+    const p = inM(m,k);
+    a = p.length ? `Yes, ${c.n} is one of our ${m.name} picks: ${p.map(x=>x[1]).join("; ")}. ${m.name} is about "${m.label}": ${m.theme}`
+      : `${c.n} isn't one of our top picks for ${m.name}.${months(k).length?` We feature it in ${months(k).join(", ")}.`:""} In ${m.name} we suggest ${m.picks.map(x=>C[x[0]].n).filter((v,i,s)=>s.indexOf(v)===i).join(", ")}.`;
+    a += ` Mid-range travel in ${c.n} costs about €${c.day} per person per day.`;
+  } else if(m && want){
+    const list = want==="cheap" ? m.picks.slice().sort((x,y)=>C[x[0]].day-C[y[0]].day).slice(0,3) : m.picks.filter(x=>want.some(w=>C[x[0]].tags.includes(w)) && !(want[0]==="sun" && /ski|alp|snow|chamonix|tyrol|lapland|arctic/i.test(x[1])));
+    a = list.length ? `In ${m.name}, try ${list.map(x=>`${C[x[0]].n} (${x[1]}, about €${C[x[0]].day} a day)`).join("; ")}.${want==="cheap"?" "+m.value:""}`
+      : `None of our ${m.name} picks is mainly about that. Our ${m.name} theme is: ${m.theme}`;
+  } else if(m){
+    a = `${m.name}: ${m.label}. ${m.theme} Our picks: ${m.picks.map(x=>`${C[x[0]].n} (${x[1]})`).join("; ")}. Budget: ${m.value}`;
+  } else if(c){
+    a = `${c.n}: ${c.cities.join(", ")}. ${months(k).length?`Best months in our calendar: ${months(k).join(", ")}.`:""} Mid-range about €${c.day} per person per day. Currency: ${c.cur}. Plugs: ${c.plug}.`;
+  } else if(want){
+    const hits = MONTHS.filter(mm=>want==="cheap" ? true : mm.picks.some(x=>want.some(w=>C[x[0]].tags.includes(w))));
+    a = want==="cheap" ? `For lower prices, look at the "Value for money" line of each month. Name a month, like "cheap places in March", and I'll pick the most affordable ones.`
+      : `Months in our calendar with picks for that: ${hits.map(mm=>mm.name).join(", ")}. Name a month, like "warm places in February", and I'll list them.`;
+  } else {
+    a = `I can answer from the Wander Europe calendar. Try naming a month or a country, for example "Where is warm in February?" or "Is Prague good in January?"`;
+  }
+  return a+"\n\n(Quick answer from the Wander Europe calendar. Prices are rough: check official sites.)";
+}
 function viewAsk(){
   return `<section class="band"><div class="wrap" style="max-width:900px">
-    <div class="kicker">Travel assistant</div>
+    <div class="kicker">EuroMate</div>
     <h1>Ask anything about your trip</h1>
-    <p class="lead">It knows this planner's calendar and your current plan. Answers come from Claude, on your own Claude account.</p>
+    <p class="lead">EuroMate knows this planner's calendar and your current plan. Answers come from a free AI service, so keep personal details out of your questions.</p>
     <div class="chips">${["Where is warm in February?","Is January a good time for Prague?","How can I make my plan cheaper?","What should I pack for Norway in December?"].map(q=>`<button type="button" class="chip" data-q="${esc(q)}" style="cursor:pointer">${esc(q)}</button>`).join("")}</div>
     <div class="chat" id="chatlog"></div>
     <form id="askf" class="row">
@@ -738,23 +779,29 @@ function renderChat(liveText){
 }
 async function ask(q){
   const st = document.getElementById("askstat");
-  let sample = null;
-  try { sample = window.claude?.use ? await window.claude.use("sample") : null; } catch(e) {}
-  if(!sample){ st.textContent = "The assistant isn't available in this view. Open the planner in Claude while signed in."; return; }
   chat.push({role:"user",content:q}); chat = chat.slice(-16); renderChat("Thinking…");
   askCtl = new AbortController();
   document.getElementById("askstop").disabled = false; document.getElementById("asksend").disabled = true;
-  try {
-    const turns = [{role:"user",content:rules()}, ...chat];
-    const {text} = await sample(turns, {cache:false, signal:askCtl.signal, onText:({text})=>renderChat(text)});
+  let text = "";
+  if(EUROMATE_URL){
+    try {
+      const r = await fetch(EUROMATE_URL, {method:"POST", headers:{"Content-Type":"application/json"}, signal:askCtl.signal,
+        body: JSON.stringify({system:rules(), messages:chat.slice(-8)})});
+      const j = await r.json().catch(()=>({}));
+      if(r.ok && j.answer) text = j.answer;
+    } catch(e) {
+      if(e && e.name==="AbortError"){ chat.pop(); st.textContent = "Stopped."; }
+    }
+  }
+  if(chat[chat.length-1]?.role==="user"){
+    if(!text) text = localAnswer(q);
     chat.push({role:"assistant",content:text});
-  } catch(e) {
-    if(e && e.text) chat.push({role:"assistant",content:e.text+" …"});
-    st.textContent = !e ? "Something went wrong." : e.code==="cancelled" ? "Stopped." : e.code==="not_granted"||e.code==="sampling_disabled" ? "The assistant isn't allowed for this account." : e.code==="rate_limited" ? "Too many questions for now. Try again in a little while." : e.code==="refused" ? "The assistant can't help with that one. Try asking another way." : "The answer was interrupted. Try again.";
+    st.textContent = "Answers are a starting point: check prices, visa rules and dates on official sites.";
   }
   ls.set("eu-chat",chat); renderChat();
   const s2=document.getElementById("askstop"), s3=document.getElementById("asksend"); if(s2) s2.disabled = true; if(s3) s3.disabled = false;
 }
+
 /* ---------- interface languages (machine-translated, draft) ---------- */
 let lang = ls.get("eu-lang","en");
 const I18N = [
